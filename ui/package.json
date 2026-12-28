@@ -1,0 +1,21 @@
+{
+  "name": "lan-bridge-ui",
+  "private": true,
+  "version": "0.2.6",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "tsc -p tsconfig.test.json && node --test \".test-dist/tests/*.test.js\""
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "@types/node": "^22.0.0"
+  }
+}

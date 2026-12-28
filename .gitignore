@@ -1,0 +1,25 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Tauri generated schemas
+crates/app-tauri/gen/
+
+# Frontend dependencies & build outputs
+ui/node_modules/
+ui/dist/
+ui/.vite-temp/
+
+# Self-update / build temp & executables
+*.prev
+*.old
+*.new
+.lanbridge_update_tmp/
+*.log
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+ui/.test-dist/

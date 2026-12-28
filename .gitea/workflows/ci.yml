@@ -1,0 +1,108 @@
+name: CI
+
+# 已适配自建大陆 host-mode act_runner（labels: ubuntu-latest:host）：
+# 1. 不依赖 github.com 远程 Action（actions/checkout、setup-node、rust-toolchain、rust-cache），
+#    避免大陆网络直连 GitHub 超时导致任务失败与排队积压；
+# 2. 直接从本机 Gitea（GITHUB_SERVER_URL）拉取代码，复用宿主机预装 Node/Rust 与国内镜像源；
+# 3. app-tauri / platform-win 依赖 Windows SDK 与 WebView2，Linux runner 仅验证跨平台 crate 与前端。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 防止连续推送同一分支/PR 时并发踩踏同一个 CI CARGO_TARGET_DIR
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (build + unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf ./* ./.[!.]* ./..?* 2>/dev/null || true
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          AUTH_B64=$(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          git -c "http.extraHeader=Authorization: Basic ${AUTH_B64}" fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q --detach FETCH_HEAD
+          echo "Checked out ${GITHUB_SHA}"
+
+      - name: Verify Node.js toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -v
+          npm -v
+          NODE_MAJOR=$(node -p "Number(process.versions.node.split('.')[0])")
+          if [ "$NODE_MAJOR" -lt 20 ]; then
+            echo "Node.js >= 20 is required, got $(node -v)" >&2
+            exit 1
+          fi
+
+      - name: Install (locked)
+        working-directory: ui
+        run: npm ci
+
+      - name: Unit tests
+        working-directory: ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 宿主机预装 Node v20.20.2，node --test 不解析带引号的 glob，改由 bash 展开文件列表
+          npx tsc -p tsconfig.test.json
+          node --test .test-dist/tests/*.test.js
+
+      - name: Build
+        working-directory: ui
+        run: npm run build
+
+  rust:
+    name: Rust (protocol / core-engine / platform-api)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf ./* ./.[!.]* ./..?* 2>/dev/null || true
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          AUTH_B64=$(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          git -c "http.extraHeader=Authorization: Basic ${AUTH_B64}" fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q --detach FETCH_HEAD
+          echo "Checked out ${GITHUB_SHA}"
+
+      - name: Verify Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc -V
+          cargo -V
+
+      - name: Cargo test (locked)
+        shell: bash
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_INCREMENTAL: "0"
+          # 与 release.yml 的 lan-bridge-target 隔离，避免发版与 CI 并发踩踏同一构建目录
+          CARGO_TARGET_DIR: /opt/gitea-runner/cache/cargo/lan-bridge-ci-target
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p "$CARGO_TARGET_DIR"
+          cargo test --locked \
+            -p lan-bridge-protocol \
+            -p lan-bridge-core-engine \
+            -p lan-bridge-platform-api

@@ -1,0 +1,10 @@
+[package]
+name = "lan-bridge-platform-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lan-bridge-platform-api.workspace = true
+lan-bridge-protocol.workspace = true
+tokio.workspace = true

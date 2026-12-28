@@ -1,0 +1,407 @@
+name: Release (Windows Cross-Build)
+
+# 在自建大陆 host-mode act_runner（ubuntu-latest:host）上交叉编译 Windows x64 Release，
+# 校验 PE 头与嵌入式 VS_FIXEDFILEINFO 版本号、生成 SHA256SUMS.txt，并幂等发布 Gitea Release。
+# 1. 不依赖 github.com 远程 Action，复用宿主机预装 rustc / cargo-xwin / llvm / node；
+# 2. 复用 systemd 服务已配置的 XWIN_CACHE_DIR=/home/gitea-runner/.cache/cargo-xwin，切勿覆盖为空目录。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建并发布的现有 Tag（例如 v0.2.1）'
+        required: true
+        type: string
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_DIR: /opt/gitea-runner/cache/cargo/lan-bridge-target
+    steps:
+      - name: Checkout tag commit
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${INPUT_TAG:-${GITHUB_REF_NAME:-}}"
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "无法确定发版 Tag" >&2
+            exit 1
+          fi
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "非法正式版本 Tag: ${RELEASE_TAG}（期望形如 v0.2.1）" >&2
+            exit 1
+          fi
+          RELEASE_VERSION="${RELEASE_TAG#v}"
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${RELEASE_VERSION}" >> "$GITHUB_ENV"
+
+          rm -rf ./* ./.[!.]* ./..?* 2>/dev/null || true
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          AUTH_B64=$(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          git -c "http.extraHeader=Authorization: Basic ${AUTH_B64}" fetch --depth=20 origin "refs/tags/${RELEASE_TAG}"
+          git checkout -q --detach FETCH_HEAD
+          echo "Checked out ${RELEASE_TAG} ($(git rev-parse --short HEAD))"
+
+      - name: Verify version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const expected = process.env.RELEASE_VERSION;
+            const cargo = fs.readFileSync("Cargo.toml", "utf8");
+            const wsBlock = cargo.match(/\[workspace\.package\]([\s\S]*?)(\n\[|$)/);
+            if (!wsBlock) throw new Error("Cargo.toml 缺少 [workspace.package]");
+            const cargoVerMatch = wsBlock[1].match(/^\s*version\s*=\s*"([^"]+)"/m);
+            if (!cargoVerMatch) throw new Error("Cargo.toml [workspace.package] 缺少 version");
+            const cargoVer = cargoVerMatch[1];
+            const tauriVer = JSON.parse(fs.readFileSync("crates/app-tauri/tauri.conf.json", "utf8")).version;
+            const uiVer = JSON.parse(fs.readFileSync("ui/package.json", "utf8")).version;
+            console.log({ expected, cargoVer, tauriVer, uiVer });
+            for (const [name, val] of [["Cargo.toml", cargoVer], ["tauri.conf.json", tauriVer], ["ui/package.json", uiVer]]) {
+              if (val !== expected) {
+                throw new Error(`${name} 版本 (${val}) 与 Tag 版本 (${expected}) 不一致`);
+              }
+            }
+          '
+
+      - name: Verify cross-compilation toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:/usr/local/bin:$PATH"
+          XWIN_DIR="${XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}"
+          echo "Node: $(node -v), npm: $(npm -v)"
+          NODE_MAJOR=$(node -p "Number(process.versions.node.split('.')[0])")
+          if [ "$NODE_MAJOR" -lt 20 ]; then
+            echo "Node.js >= 20 is required, got $(node -v)" >&2
+            exit 1
+          fi
+          for tool in rustc cargo rustup cargo-xwin clang-cl lld-link llvm-lib llvm-rc makensis tauri sha256sum curl; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "缺少工具: $tool（请在宿主机运行 scripts/setup-linux-win-cross.sh）" >&2
+              exit 1
+            fi
+          done
+          rustc -V
+          cargo -V
+          cargo-xwin --version
+          tauri --version
+          echo "makensis: $(makensis -VERSION)"
+          if ! rustup target list --installed | grep -qx 'x86_64-pc-windows-msvc'; then
+            echo "缺少 Rust target: x86_64-pc-windows-msvc" >&2
+            exit 1
+          fi
+          if [ ! -d "$XWIN_DIR" ]; then
+            echo "警告: XWIN_CACHE_DIR 不存在: $XWIN_DIR（cargo-xwin 将尝试下载 SDK）" >&2
+          else
+            echo "XWIN_CACHE_DIR: $XWIN_DIR (exists)"
+          fi
+
+      - name: Frontend test and build
+        working-directory: ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npx tsc -p tsconfig.test.json
+          node --test .test-dist/tests/*.test.js
+          npm run build
+
+      - name: Rust cross-platform unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p "$CARGO_TARGET_DIR"
+          cargo test --locked \
+            -p lan-bridge-protocol \
+            -p lan-bridge-core-engine \
+            -p lan-bridge-platform-api
+
+      - name: Cross-compile Windows x64 Release EXE
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}"
+          mkdir -p "$CARGO_TARGET_DIR"
+          cargo xwin build --release --locked \
+            --target x86_64-pc-windows-msvc \
+            -p lan-bridge-app
+
+      - name: Bundle Windows NSIS installer
+        working-directory: crates/app-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:/usr/local/bin:$PATH"
+          rm -rf "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/bundle/nsis"
+          tauri bundle --ci --bundles nsis --target x86_64-pc-windows-msvc
+
+      - name: Verify PE binaries, version resource, and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC_EXE="$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/lan-bridge-app.exe"
+          if [ ! -f "$SRC_EXE" ]; then
+            echo "未找到编译产物: $SRC_EXE" >&2
+            exit 1
+          fi
+          NSIS_DIR="$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/bundle/nsis"
+          SETUP_SRC=$(find "$NSIS_DIR" -maxdepth 1 -type f -name '*_x64-setup.exe' | head -n 1)
+          if [ -z "$SETUP_SRC" ] || [ ! -f "$SETUP_SRC" ]; then
+            echo "未在 $NSIS_DIR 找到 NSIS 安装包 (*_x64-setup.exe)" >&2
+            ls -la "$NSIS_DIR" 2>&1 || true
+            exit 1
+          fi
+          SETUP_NAME="LanBridge_${RELEASE_VERSION}_x64-setup.exe"
+          echo "SETUP_NAME=${SETUP_NAME}" >> "$GITHUB_ENV"
+          echo "Found NSIS installer: $(basename "$SETUP_SRC") -> ${SETUP_NAME}"
+
+          rm -rf release-out
+          mkdir -p release-out
+          cp "$SRC_EXE" release-out/lan-bridge-app.exe
+          cp "$SETUP_SRC" "release-out/${SETUP_NAME}"
+
+          SETUP_NAME="$SETUP_NAME" node -e '
+            const fs = require("fs");
+            const checkPe = (path) => {
+              const buf = fs.readFileSync(path);
+              if (buf.length < 1024 * 1024) {
+                throw new Error(`${path} 文件过小: ${buf.length} bytes`);
+              }
+              if (buf[0] !== 0x4d || buf[1] !== 0x5a) {
+                throw new Error(`${path} 缺少 MZ 头`);
+              }
+              const peOffset = buf.readUInt32LE(0x3c);
+              if (peOffset + 4 > buf.length || buf.subarray(peOffset, peOffset + 4).toString("binary") !== "PE\0\0") {
+                throw new Error(`${path} 缺少 PE\\0\\0 标识`);
+              }
+              return buf;
+            };
+            const buf = checkPe("release-out/lan-bridge-app.exe");
+            // 与 crates/core-engine/src/self_update.rs extract_pe_file_version_from_bytes 保持一致
+            const sig = Buffer.from([0xbd, 0x04, 0xef, 0xfe]);
+            let found = null;
+            for (let i = 0; i <= buf.length - 20; i++) {
+              if (!buf.subarray(i, i + 4).equals(sig)) continue;
+              const strucVer = buf.readUInt32LE(i + 4);
+              const strucHigh = strucVer >>> 16;
+              if (strucHigh === 0 || strucHigh > 16) continue;
+              const ms = buf.readUInt32LE(i + 8);
+              const ls = buf.readUInt32LE(i + 12);
+              if (ms === 0 && ls === 0) continue;
+              found = [ms >>> 16, ms & 0xffff, ls >>> 16, ls & 0xffff];
+              break;
+            }
+            if (!found) {
+              throw new Error("未在 exe 中找到 VS_FIXEDFILEINFO 版本资源");
+            }
+            const parts = process.env.RELEASE_VERSION.split(".").map(Number);
+            while (parts.length < 4) parts.push(0);
+            console.log(`EXE size: ${buf.length} bytes`);
+            console.log(`PE FileVersion: ${found.join(".")} (expected ${parts.join(".")})`);
+            if (found.join(".") !== parts.join(".")) {
+              throw new Error(`PE 版本资源 (${found.join(".")}) 与 Tag 版本 (${parts.join(".")}) 不一致`);
+            }
+            const setupPath = `release-out/${process.env.SETUP_NAME}`;
+            const setupBuf = checkPe(setupPath);
+            console.log(`Setup EXE (${process.env.SETUP_NAME}) size: ${setupBuf.length} bytes`);
+          '
+
+          (cd release-out && sha256sum lan-bridge-app.exe "${SETUP_NAME}" > SHA256SUMS.txt)
+          cat release-out/SHA256SUMS.txt
+
+      - name: Publish Gitea Release and upload assets
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          API_BASE="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          TAG="${RELEASE_TAG}"
+          VER="${RELEASE_VERSION}"
+
+          # 从 CHANGELOG.md 提取对应版本章节作为 Release body，缺失时回退为近期提交摘要
+          BODY=$(node <<'EOF'
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+            const tag = process.env.RELEASE_TAG;
+            let body = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const re = new RegExp(`^##\\s+${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*$`, "m");
+              const m = md.match(re);
+              if (m) {
+                const rest = md.slice(m.index + m[0].length);
+                const next = rest.search(/^##\s+/m);
+                body = (next >= 0 ? rest.slice(0, next) : rest).trim();
+              }
+            }
+            if (!body) {
+              body = execSync('git log -n 10 --pretty=format:"- %s"', { encoding: "utf8" }).trim();
+            }
+            process.stdout.write(body);
+          EOF
+          )
+
+          # 同步保存说明文件供公共静态分发脚本使用（位于 release-out 外避免作为资产发布）
+          printf '%s' "$BODY" > .release-notes.md
+
+          REQ_JSON=$(mktemp)
+          RESP_JSON=$(mktemp)
+          trap 'rm -f "$REQ_JSON" "$RESP_JSON"' EXIT
+
+          # 查询 Release 是否已存在（幂等重跑）
+          GET_CODE=$(curl -sS -o "$RESP_JSON" -w "%{http_code}" \
+            -H "Authorization: token ${GITEA_TOKEN}" \
+            -H "Accept: application/json" \
+            "${API_BASE}/releases/tags/${TAG}")
+
+          RELEASE_PAYLOAD=$(RELEASE_TAG="$TAG" RELEASE_VER="$VER" RELEASE_BODY="$BODY" node -e '
+            process.stdout.write(JSON.stringify({
+              tag_name: process.env.RELEASE_TAG,
+              name: `LanBridge ${process.env.RELEASE_TAG}`,
+              body: process.env.RELEASE_BODY,
+              draft: false,
+              prerelease: false,
+            }));
+          ')
+          printf '%s' "$RELEASE_PAYLOAD" > "$REQ_JSON"
+
+          if [ "$GET_CODE" = "200" ]; then
+            RELEASE_ID=$(node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(r.id);' "$RESP_JSON")
+            OLD_IDS=$(node -e '
+              const r = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+              for (const a of (r.assets || [])) {
+                if (a.name === "lan-bridge-app.exe" || a.name === "SHA256SUMS.txt" || a.name.endsWith("-setup.exe")) {
+                  console.log(a.id);
+                }
+              }
+            ' "$RESP_JSON")
+            echo "复用已有 Release: id=${RELEASE_ID}"
+            PATCH_CODE=$(curl -sS -o "$RESP_JSON" -w "%{http_code}" \
+              -X PATCH \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data-binary "@${REQ_JSON}" \
+              "${API_BASE}/releases/${RELEASE_ID}")
+            if [ "$PATCH_CODE" != "200" ]; then
+              echo "更新 Release 失败: HTTP ${PATCH_CODE}" >&2
+              cat "$RESP_JSON" >&2
+              exit 1
+            fi
+            # 删除同名旧资产以便重新上传
+            for aid in $OLD_IDS; do
+              DEL_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+                -X DELETE \
+                -H "Authorization: token ${GITEA_TOKEN}" \
+                "${API_BASE}/releases/${RELEASE_ID}/assets/${aid}")
+              echo "清理旧资产 id=${aid}: HTTP ${DEL_CODE}"
+            done
+          elif [ "$GET_CODE" = "404" ]; then
+            POST_CODE=$(curl -sS -o "$RESP_JSON" -w "%{http_code}" \
+              -X POST \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data-binary "@${REQ_JSON}" \
+              "${API_BASE}/releases")
+            if [ "$POST_CODE" != "201" ] && [ "$POST_CODE" != "200" ]; then
+              echo "创建 Release 失败: HTTP ${POST_CODE}" >&2
+              cat "$RESP_JSON" >&2
+              exit 1
+            fi
+            RELEASE_ID=$(node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(r.id);' "$RESP_JSON")
+            echo "创建 Release 成功: id=${RELEASE_ID}"
+          else
+            echo "查询 Release 失败: HTTP ${GET_CODE}" >&2
+            cat "$RESP_JSON" >&2
+            exit 1
+          fi
+
+          # 上传资产（绿色单文件 + NSIS 安装包 + SHA256 校验文件）
+          for asset_name in lan-bridge-app.exe "${SETUP_NAME}" SHA256SUMS.txt; do
+            UP_CODE=$(curl -sS -o "$RESP_JSON" -w "%{http_code}" \
+              -X POST \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -F "attachment=@release-out/${asset_name}" \
+              "${API_BASE}/releases/${RELEASE_ID}/assets?name=${asset_name}")
+            if [ "$UP_CODE" != "201" ] && [ "$UP_CODE" != "200" ]; then
+              echo "上传资产 ${asset_name} 失败: HTTP ${UP_CODE}" >&2
+              cat "$RESP_JSON" >&2
+              exit 1
+            fi
+            echo "上传资产 ${asset_name} 成功: HTTP ${UP_CODE}"
+          done
+
+          # 回查验证三个资产存在且 size > 0
+          VERIFY_CODE=$(curl -sS -o "$RESP_JSON" -w "%{http_code}" \
+            -H "Authorization: token ${GITEA_TOKEN}" \
+            -H "Accept: application/json" \
+            "${API_BASE}/releases/tags/${TAG}")
+          if [ "$VERIFY_CODE" != "200" ]; then
+            echo "回查 Release 失败: HTTP ${VERIFY_CODE}" >&2
+            exit 1
+          fi
+
+          ASSET_URL=$(SETUP_NAME="$SETUP_NAME" node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+            console.log(`Release URL: ${r.html_url}`);
+            const assets = r.assets || [];
+            const needed = ["lan-bridge-app.exe", process.env.SETUP_NAME, "SHA256SUMS.txt"];
+            for (const name of needed) {
+              const item = assets.find((a) => a.name === name);
+              if (!item || !(item.size > 0)) throw new Error(`缺失或空的资产: ${name}`);
+              console.log(`Asset ${name}: ${item.size} bytes (${item.browser_download_url})`);
+            }
+            const sums = assets.find((a) => a.name === "SHA256SUMS.txt");
+            require("fs").writeFileSync(process.argv[2], sums.browser_download_url);
+          ' "$RESP_JSON" "$REQ_JSON")
+          echo "$ASSET_URL"
+
+          # 同步发布到多项目只读静态分发中心（免令牌，每个项目保留最近 5 个版本）
+          if ! command -v gitea-publish-public-release >/dev/null 2>&1; then
+            echo "缺少全局发布工具: /usr/local/bin/gitea-publish-public-release" >&2
+            exit 1
+          fi
+          gitea-publish-public-release \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "${RELEASE_TAG}" \
+            --name "LanBridge ${RELEASE_TAG}" \
+            --notes-file .release-notes.md \
+            --dir release-out \
+            --keep 5
+          rm -f .release-notes.md
+
+          # 匿名（不带任何 Authorization 头）校验免令牌下载端点
+          echo "=== 匿名校验 /dl/${GITHUB_REPOSITORY}/ ==="
+          DL_BASE="${GITHUB_SERVER_URL}/dl/${GITHUB_REPOSITORY}"
+          LATEST_JSON=$(curl -fsS "${DL_BASE}/latest.json")
+          echo "$LATEST_JSON" | RELEASE_TAG="$TAG" SETUP_NAME="$SETUP_NAME" node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (data.tag_name !== process.env.RELEASE_TAG) {
+              throw new Error(`latest.json tag_name 不匹配: ${data.tag_name}`);
+            }
+            const names = (data.assets || []).map((a) => a.name);
+            for (const need of ["lan-bridge-app.exe", process.env.SETUP_NAME, "SHA256SUMS.txt"]) {
+              if (!names.includes(need)) throw new Error(`latest.json 缺少资产: ${need}`);
+            }
+            console.log(`latest.json OK: tag=${data.tag_name}, assets=${names.join(",")}`);
+          '
+          for f in SHA256SUMS.txt lan-bridge-app.exe "${SETUP_NAME}"; do
+            echo "--- HEAD ${DL_BASE}/${TAG}/${f} ---"
+            curl -fsS -I "${DL_BASE}/${TAG}/${f}" | grep -iE '^(HTTP/|content-length:|cache-control:)' || true
+          done

@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/platform-api",
+    "crates/platform-win",
+    "crates/platform-macos",
+    "crates/core-engine",
+    "crates/app-tauri",
+]
+
+[workspace.package]
+version = "0.2.6"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bincode = { version = "2", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = "0.26"
+rustls-pki-types = "1"
+rustls-pemfile = "2"
+rcgen = "0.14"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
+rand = "0.9"
+mdns-sd = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+# 更新检查 HTTP：ureq + rustls（ring provider 复用现有依赖）+ webpki 根证书，不引入 openssl/aws-lc
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+windows = "0.58"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-build = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+lan-bridge-protocol = { path = "crates/protocol" }
+lan-bridge-platform-api = { path = "crates/platform-api" }
+lan-bridge-platform-win = { path = "crates/platform-win" }
+lan-bridge-platform-macos = { path = "crates/platform-macos" }
+lan-bridge-core-engine = { path = "crates/core-engine" }
