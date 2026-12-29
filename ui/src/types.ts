@@ -156,6 +156,8 @@ export interface UpdateCheckResult {
   asset_name: string | null;
   asset_size: number | null;
   asset_kind: "bare_exe" | "installer" | null;
+  /** 命中的更新来源：github 主源 / gitea 兜底源 */
+  source: "github" | "gitea" | null;
   can_auto_install: boolean;
   reason: string | null;
 }

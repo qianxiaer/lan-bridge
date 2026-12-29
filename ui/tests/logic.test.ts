@@ -132,6 +132,7 @@ function updateStatus(phase: UpdateStatus["phase"], canAuto: boolean): UpdateSta
       asset_name: "lan-bridge-app.exe",
       asset_size: 100,
       asset_kind: "bare_exe",
+      source: "github",
       can_auto_install: canAuto,
       reason: canAuto ? null : "无校验文件",
     },

@@ -283,7 +283,8 @@ fn get_update_status(updates: State<'_, UpdateManager>) -> UpdateStatus {
 }
 
 /// 检查本仓库最新 Release（启动时前端自动调用一次，也可手动触发）。
-/// 走 Nginx 托管的免令牌 HTTPS 只读分发，Gitea 源码与全站登录限制不变。
+/// 双源免令牌 HTTPS 只读检查：GitHub Releases 主源 + Gitea 静态分发兜底，
+/// 待下载更新只保存在后端，前端不能传入 URL/版本/路径。
 #[tauri::command]
 async fn check_update(updates: State<'_, UpdateManager>) -> Result<UpdateCheckResult, String> {
     let mgr = updates.inner().clone();

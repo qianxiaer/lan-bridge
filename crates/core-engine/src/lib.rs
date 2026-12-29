@@ -23,7 +23,7 @@ pub use ipc_validation::{
 pub use lan_bridge_platform_api::{BoundedQueue, OverflowPolicy};
 pub use release_update::{
     check_latest_release, download_pending_update, verify_downloaded_update, PendingReleaseUpdate,
-    UpdateAssetKind, UpdateCheckResult,
+    UpdateAssetKind, UpdateCheckResult, UpdateSource,
 };
 pub use self_update::{
     build_update_offer_meta, cleanup_old_executable_async, dir_is_writable, ensure_not_downgrade,

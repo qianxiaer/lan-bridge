@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "lan-bridge-app"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "lan-bridge-core-engine",
  "lan-bridge-protocol",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "lan-bridge-core-engine"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "hex",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "lan-bridge-platform-api"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "lan-bridge-protocol",
  "sha2 0.10.9",
@@ -2001,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "lan-bridge-platform-macos"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "lan-bridge-platform-api",
  "lan-bridge-protocol",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "lan-bridge-platform-win"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "image",
  "lan-bridge-platform-api",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "lan-bridge-protocol"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "bincode",
  "hex",

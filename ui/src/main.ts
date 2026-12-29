@@ -565,7 +565,7 @@ function renderUpdateCard(): string {
       <div class="card-header">
         <div>
           <h2 class="card-title">关于与更新</h2>
-          <p class="card-desc">当前版本 v${esc(status?.current_version ?? check?.current_version ?? "—")} · 更新来源：git.askzhao.site 免令牌 HTTPS 分发</p>
+          <p class="card-desc">当前版本 v${esc(status?.current_version ?? check?.current_version ?? "—")} · 更新来源：GitHub 主源 + Gitea 兜底（免令牌 HTTPS）${check?.source ? ` · 本次命中 ${check.source === "github" ? "GitHub" : "Gitea 兜底"}` : ""}</p>
         </div>
         <button class="btn btn-sm" id="btn-check-update" ${busyPhase ? "disabled" : ""}>检查更新</button>
       </div>
@@ -588,7 +588,7 @@ function renderUpdateCard(): string {
             : ""
         }
       </div>
-      <div class="card-desc" style="margin-top:8px;">校验口径：下载后核对附带的 SHA-256 校验文件与 PE 版本号（无校验文件或哈希对不上拒绝自动安装），并拒绝降级。当前无 Authenticode 代码签名，这不是代码签名校验。</div>
+      <div class="card-desc" style="margin-top:8px;">校验口径：下载后核对同源同版本的 SHA256SUMS.txt 与 PE 版本号（无校验文件或哈希对不上拒绝自动安装），并拒绝降级。当前无 Authenticode 代码签名，这不是代码签名校验。</div>
     </section>`;
 }
 

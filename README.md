@@ -46,7 +46,7 @@
 - **mDNS 不可信**：广播字段逐个校验/截断，非法整条丢弃；自动连接只认已信任指纹（见上）。
 - **文件接收**：清单条目/总大小/路径穿越/符号链接逐项校验；传输令牌一次性、限时、绑定接收设备指纹；邀请过期失效。
 - **应用自更新**：仅已配对设备可推送，下载后校验 SHA-256、PE 格式与版本（拒绝降级）才替换。注意这**不是代码签名**——真实性来自已配对设备的 mTLS 通道 + 哈希绑定，项目暂无签名密钥体系。
-- **Release 更新检查**：启动时自动 + 「关于与更新」/系统托盘手动检查 `https://git.askzhao.site/dl/personal/lan-bridge/latest.json`（Nginx 托管的多项目只读静态成品分发，Gitea 源码与全站登录限制不变；**免令牌开箱可用**，仅 HTTPS、锁定域名与本仓库分发路径、拒绝降级）。点击「一键下载并重启更新」后自动流式下载并核对附带的 `SHA256SUMS.txt`（或 `<资产名>.sha256`）与 PE 版本号，校验通过后裸 exe 热替换重启、安装包拉起安装程序；无校验文件或哈希对不上拒绝自动安装。同样是 SHA-256 校验、**不是** Authenticode 代码签名。
+- **Release 更新检查（双源过渡）**：启动时自动 + 「关于与更新」/系统托盘手动检查，主源为 GitHub Releases `https://github.com/qianxiaer/lan-bridge/releases/latest/download/latest.json`，兜底源为 Gitea 只读静态分发 `https://git.askzhao.site/dl/personal/lan-bridge/latest.json`（**免令牌开箱可用**）；两源都拉取、取版本更高者，同版本优先 GitHub，任一源失败不影响另一源。资产与 `SHA256SUMS.txt` 必须同源、同 Tag 且 URL 精确绑定 `<下载前缀><tag>/<文件名>`，只认精确资产名 `lan-bridge-app.exe` 与 `LanBridge_<版本>_x64-setup.exe`；重定向逐跳白名单（GitHub 源只放行 github.com 本仓库下载前缀或 `release-assets`/`objects.githubusercontent.com` 签名资产域名，Gitea 源只放行本仓库 `/dl/personal/lan-bridge/`），拒绝降级。点击「一键下载并重启更新」后自动流式下载并核对同源同 Tag 的 `SHA256SUMS.txt`，裸 exe 与安装包都过 PE 版本资源精确一致校验，校验通过后裸 exe 热替换重启、安装包拉起安装程序；无校验文件或哈希对不上拒绝自动安装。待下载更新只保存在后端，前端不能传入 URL/版本/路径。同样是 SHA-256 校验、**不是** Authenticode 代码签名。
 - **前端与 IPC**：严格 CSP（脚本锁定 `'self'`，无 `unsafe-eval`；仅样式属性放行 `unsafe-inline`）、Tauri capabilities 最小权限；32 个 IPC 命令逐个做参数校验（地址/端口、路径存在性与类型、字符串长度、保存目录 ACL 等）。
 - **剪贴板历史**：仅在本机内存保留最近 50 条截断预览（明文、每条约 120 字），不落盘、不上传，退出即消失；剪贴板页有「清除同步历史」入口（不影响系统剪贴板当前内容）。
 - **启动失败可见**：引擎启动失败/ panic 会落盘到数据目录 `startup-error.log` 并弹原生错误对话框，不再窗口不可见无感知；前端读取初始状态失败会显示错误与重试入口。
@@ -63,9 +63,9 @@ cargo test --locked -p lan-bridge-protocol -p lan-bridge-core-engine -p lan-brid
 cd ui && npm ci && npm test && npm run build
 ```
 
-- CI：`.gitea/workflows/ci.yml`（前端 build + 单测、上述三 crate 测试，均锁文件安装）。
-- 自动发版：`.gitea/workflows/release.yml` 在推送正式版本 Tag（如 `v0.2.3`）时于 Gitea 服务器（Linux host runner）通过 `cargo-xwin` 交叉编译 Windows x64 `lan-bridge-app.exe` 并用 `tauri bundle --bundles nsis` 打包简体中文/英文安装程序 `LanBridge_X.Y.Z_x64-setup.exe`（默认 `currentUser` 安装到 `%LOCALAPPDATA%\LanBridge`），校验 PE 头与嵌入式版本号、生成含双产物的 `SHA256SUMS.txt`、发布 Gitea Release，并调用服务器通用工具 `/usr/local/bin/gitea-publish-public-release`（源码留档 `scripts/gitea-publish-public-release.py`）同步到多项目免令牌静态分发目录 `/var/www/public-releases/dl/<owner>/<repo>/`（默认保留最近 5 个版本）。其他 Gitea 项目只需在发版 workflow 末尾加一行 `gitea-publish-public-release --repo "${GITHUB_REPOSITORY}" --tag "${RELEASE_TAG}" --dir <产物目录> --keep 5` 即可复用。
-- 触发发版：更新 `CHANGELOG.md` 并提交后，在本机运行 `.\scripts\tag-release.ps1 -Version 0.2.1`（支持 `-DryRun` / `-NoPush`）同步 `Cargo.toml`、`Cargo.lock`、`tauri.conf.json`、`ui/package.json` 并推送 `main` 与 Tag，本机无需编译。
+- CI：GitHub Actions `.github/workflows/ci.yml`（前端 build + 单测、上述三 crate 测试、Windows 上 app-tauri/platform-win 编译检查，均锁文件安装）；`.gitea/workflows/` 为迁移前留档，在 GitHub 上不生效。
+- 自动发版：GitHub Actions `.github/workflows/release.yml` 在推送正式版本 Tag（如 `v0.2.7`）时于 windows-latest 构建 `lan-bridge-app.exe` 并打包简体中文/英文 NSIS 安装程序 `LanBridge_X.Y.Z_x64-setup.exe`（默认 `currentUser` 安装到 `%LOCALAPPDATA%\LanBridge`），精确匹配当前版本产物、双产物 PE 版本校验、生成含双产物的 `SHA256SUMS.txt` 与 `latest.json` 并发布 GitHub Release；禁止重跑旧 Tag 把 latest 降级。过渡期同一批产物还须同步发到 Gitea 静态分发（见下「老客户端过渡」），服务器通用工具 `/usr/local/bin/gitea-publish-public-release`（源码留档 `scripts/gitea-publish-public-release.py`）仍可复用。
+- 触发发版：先确认版本号在 `Cargo.toml`、`Cargo.lock`、`crates/app-tauri/tauri.conf.json`、`ui/package.json` 四处一致且 `CHANGELOG.md` 有对应版本段，再推送正式版本 Tag 触发 GitHub Actions；`.\scripts\tag-release.ps1` 是 Gitea 时期脚本（同步版本并推 Gitea），双发过渡期如继续用它须改推 GitHub remote 并核对 Tag 只打一次。
 - 锁文件：`Cargo.lock` 与 `ui/package-lock.json` 均已提交且不被 `.gitignore` 忽略，CI 用 `--locked` / `npm ci`。
 - 依赖：`rand` 0.9、`bincode` 2（legacy 配置与 bincode 1 线格式逐字节兼容，有金标测试锁定，协议 v3 不变）、`rcgen` 0.14、`mdns-sd` 0.23；`windows` crate 因 Windows-only 且 API 变动大、本地无法真机验证，暂缓升级。
 
@@ -81,6 +81,12 @@ cd ui && npm ci && npm test && npm run build
 
 本仓库由自建 Gitea（`personal/lan-bridge`，main `3838336`，v0.2.6）以代码快照形式迁移到 GitHub，未包含原提交历史（历史保留在 Gitea 备份中）。
 
-- 图标二进制文件（`crates/app-tauri/icons/` 下 32x32.png、128x128.png、icon.png、icon.ico）未随快照迁移，Tauri 打包前需补回。
-- `.gitea/workflows/` 在 GitHub 上不生效，CI 与自动发版仍在 Gitea 运行，迁移到 `.github/workflows/` 待后续处理。
-- 客户端一键更新源仍指向 `https://git.askzhao.site/dl/personal/lan-bridge/latest.json`（免令牌静态分发），切换更新源需改代码并重新发版，在此之前不要停掉原分发。
+- 图标二进制文件（`crates/app-tauri/icons/` 下 32x32.png、128x128.png、icon.png、icon.ico）未随快照迁移，Tauri 打包前需补回（GitHub 发版 workflow 构建前必须先补齐，否则打包失败）。
+- `.gitea/workflows/` 在 GitHub 上不生效，仅作迁移前留档；CI 与自动发版走 `.github/workflows/ci.yml` / `release.yml`。
+- v0.2.7 起客户端一键更新为双源：GitHub Releases 主源 + Gitea 静态分发兜底源。
+
+## 老客户端过渡（双发要求）
+
+- ≤v0.2.6 的老客户端只认 Gitea 静态分发 `https://git.askzhao.site/dl/personal/lan-bridge/latest.json`，看不到 GitHub Release。
+- v0.2.7 是过渡版：发版时同一批产物（`lan-bridge-app.exe`、`LanBridge_0.2.7_x64-setup.exe`、`SHA256SUMS.txt`）必须同时发到 GitHub Release 与 Gitea 静态分发（`/dl/personal/lan-bridge/v0.2.7/` + 更新 `latest.json`），老客户端才能一键升到双源版；两边资产内容与哈希必须一致，不要各构建一份。
+- 此后新版以 GitHub 为主源；Gitea 兜底源可冻结在 v0.2.7 不要删，直到确认老客户端都已升级再停分发。只发 GitHub 不发 Gitea = 老客户端永远收不到更新。
