@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-  同步 LanBridge 版本号、创建发布提交与 Annotated Tag 并推送到 Gitea，
-  触发服务器 .gitea/workflows/release.yml 自动交叉编译打包发版（本机不编译）。
+  同步 LanBridge 版本号、创建发布提交与 Annotated Tag 并推送到 GitHub，
+  触发 GitHub Actions (.github/workflows/release.yml) 自动编译打包发版（本机不编译）。
 .EXAMPLE
   .\scripts\tag-release.ps1 -Version 0.2.1 -DryRun
   .\scripts\tag-release.ps1 -Version 0.2.1
@@ -60,7 +60,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "查询远端 Tag 失败"
 }
 if ($remoteTag) {
-    throw "远端 Gitea 已存在 Tag '$Tag'"
+    throw "远端 GitHub 已存在 Tag '$Tag'"
 }
 
 $CargoTomlPath = Join-Path $RepoRoot 'Cargo.toml'
@@ -103,7 +103,7 @@ if ($DryRun) {
     Write-Host "[DryRun] 将更新 Cargo.toml / crates/app-tauri/tauri.conf.json / ui/package.json / Cargo.lock"
     Write-Host "[DryRun] 将提交 'release: 发布 $Tag' 并创建 Annotated Tag '$Tag'"
     if (-not $NoPush) {
-        Write-Host "[DryRun] 将推送 origin main 与 origin $Tag（触发 Gitea 服务器交叉编译发版）"
+        Write-Host "[DryRun] 将推送 origin main 与 origin $Tag（触发 GitHub Actions 发版）"
     }
     exit 0
 }
@@ -138,4 +138,4 @@ if ($NoPush) {
 
 Invoke-Git @('push', 'origin', 'main') | Out-Null
 Invoke-Git @('push', 'origin', $Tag) | Out-Null
-Write-Host "已推送 main 与 $Tag 到 Gitea，请前往 Gitea Actions 查看服务器自动交叉编译发版进度。"
+Write-Host "已推送 main 与 $Tag 到 GitHub，请前往 GitHub Actions 查看云端自动编译发版进度。"

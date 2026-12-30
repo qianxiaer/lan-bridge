@@ -283,7 +283,7 @@ fn get_update_status(updates: State<'_, UpdateManager>) -> UpdateStatus {
 }
 
 /// 检查本仓库最新 Release（启动时前端自动调用一次，也可手动触发）。
-/// 双源免令牌 HTTPS 只读检查：GitHub Releases 主源 + Gitea 静态分发兜底，
+/// 免令牌 HTTPS 只读检查 GitHub Releases 最新版本，
 /// 待下载更新只保存在后端，前端不能传入 URL/版本/路径。
 #[tauri::command]
 async fn check_update(updates: State<'_, UpdateManager>) -> Result<UpdateCheckResult, String> {

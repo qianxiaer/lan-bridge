@@ -2,12 +2,12 @@
 
 ## v0.2.7（2026-12-28）
 
-### 更新源切换 GitHub（双源过渡）
-- 检查更新改为双源：GitHub Releases 为主源（`https://github.com/qianxiaer/lan-bridge/releases/latest/download/latest.json`），Gitea 只读静态分发为过渡兜底源；两源都拉取、取版本更高者，同版本优先 GitHub，任一源失败不影响另一源
+### 更新源切换 GitHub
+- 检查更新切换为 GitHub Releases 单源（`https://github.com/qianxiaer/lan-bridge/releases/latest/download/latest.json`），免令牌匿名只读检查
 - 资产与 `SHA256SUMS.txt` 必须同源、同 Tag，URL 精确绑定 `<下载前缀><tag>/<文件名>`，禁止跨源/跨 Tag 拼接；只认精确资产名 `lan-bridge-app.exe` 与 `LanBridge_<版本>_x64-setup.exe`，同名重复资产拒绝自动安装
-- 重定向逐跳白名单：GitHub 源只放行 github.com 本仓库下载前缀或 `release-assets`/`objects.githubusercontent.com` 签名资产域名，Gitea 源只放行本仓库 `/dl/personal/lan-bridge/`；初始地址拒绝查询/锚点/编码穿越
+- 重定向逐跳白名单：仅放行 github.com 本仓库下载前缀或 `release-assets`/`objects.githubusercontent.com` 签名资产域名；初始地址拒绝查询/锚点/编码穿越
 - 裸 exe 与 NSIS 安装包都必须过 PE 格式 + RT_VERSION 版本资源与目标版本精确一致校验（无版本资源拒绝）；SHA-256 校验、只升不降、后端会话制 apply 口径不变，仍不是 Authenticode 代码签名
-- 协议 v3 不变，两端无需因本次更新改协议；老客户端（≤v0.2.6）只认 Gitea，本版发版必须 GitHub 与 Gitea 静态分发双发，老客户端才能升上来（见 README「老客户端过渡」）
+- 协议 v3 不变，两端无需因本次更新改协议
 
 ## v0.2.6（2026-12-25）
 

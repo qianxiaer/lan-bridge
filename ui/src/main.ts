@@ -565,7 +565,7 @@ function renderUpdateCard(): string {
       <div class="card-header">
         <div>
           <h2 class="card-title">关于与更新</h2>
-          <p class="card-desc">当前版本 v${esc(status?.current_version ?? check?.current_version ?? "—")} · 更新来源：GitHub 主源 + Gitea 兜底（免令牌 HTTPS）${check?.source ? ` · 本次命中 ${check.source === "github" ? "GitHub" : "Gitea 兜底"}` : ""}</p>
+          <p class="card-desc">当前版本 v${esc(status?.current_version ?? check?.current_version ?? "—")} · 更新来源：GitHub Releases（免令牌 HTTPS）</p>
         </div>
         <button class="btn btn-sm" id="btn-check-update" ${busyPhase ? "disabled" : ""}>检查更新</button>
       </div>

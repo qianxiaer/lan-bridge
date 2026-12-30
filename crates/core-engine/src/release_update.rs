@@ -1,19 +1,14 @@
-//! 双源检测/下载更新（与对端推送自更新相互独立）：
-//! GitHub Releases 为主源，Gitea 只读静态分发为过渡兜底源。
+//! 检测/下载 GitHub Releases 更新（与对端推送自更新相互独立）。
 //!
 //! 安全模型（当前无 Authenticode 签名证书，见 self_update.rs 说明）：
-//! 1. 只认写死的两个本仓库分发入口（免令牌匿名只读）：
-//!    - 主源 `https://github.com/qianxiaer/lan-bridge/releases/latest/download/latest.json`
-//!    - 兜底源 `https://git.askzhao.site/dl/personal/lan-bridge/latest.json`
-//!    两源都拉取，取版本更高者，同版本优先 GitHub（同版但主源不可自动
-//!    安装、兜底源可以时取兜底源）；任一源失败不影响另一源。
-//!    老客户端只认 Gitea，过渡版必须双发（见 README「老客户端过渡」）。
+//! 1. 只认写死的本仓库分发入口（免令牌匿名只读）：
+//!    - `https://github.com/qianxiaer/lan-bridge/releases/latest/download/latest.json`
 //! 2. 只走 HTTPS、端口仅 443、无 userinfo、无查询/锚点（GitHub 签名资产
 //!    重定向跳除外）、拒绝路径穿越与编码穿越；资产与 `SHA256SUMS.txt`
 //!    必须同源、同 Tag，URL 精确绑定 `<下载前缀><tag>/<文件名>`，
-//!    禁止跨源/跨 Tag 拼接；重定向每一跳过白名单（GitHub 源只放行
-//!    github.com 本仓库下载前缀或 release-assets/objects.githubusercontent.com
-//!    资产域名，Gitea 源只放行本仓库 `/dl/personal/lan-bridge/`）。
+//!    禁止跨源/跨 Tag 拼接；重定向每一跳过白名单（只放行 github.com
+//!    本仓库下载前缀或 release-assets/objects.githubusercontent.com
+//!    资产域名）。
 //! 3. 版本只升不降：最新 Release 版本 <= 当前版本时不提示更新，
 //!    下载与替换前再用 `ensure_not_downgrade` 复检。
 //! 4. 自动安装必须有同源同 Tag 的 `SHA256SUMS.txt`：无校验文件、
@@ -38,12 +33,9 @@ use crate::self_update::{
     ensure_not_downgrade, parse_version, sha256_file_hex, validate_windows_exe, APP_VERSION,
 };
 
-/// 写死的主更新源：GitHub Releases latest 入口（免令牌匿名只读）。
+/// 写死的更新源：GitHub Releases latest 入口（免令牌匿名只读）。
 pub const UPDATE_API_LATEST: &str =
     "https://github.com/qianxiaer/lan-bridge/releases/latest/download/latest.json";
-/// 写死的兜底更新源：Gitea 只读静态分发（过渡期保留，老客户端只认它）。
-pub const UPDATE_API_LATEST_GITEA: &str =
-    "https://git.askzhao.site/dl/personal/lan-bridge/latest.json";
 
 const GITHUB_HOST: &str = "github.com";
 const GITHUB_DL_PREFIX: &str = "/qianxiaer/lan-bridge/releases/download/";
@@ -55,10 +47,6 @@ const GITHUB_ASSET_HOSTS: [&str; 2] = [
     "objects.githubusercontent.com",
 ];
 
-const GITEA_HOST: &str = "git.askzhao.site";
-const GITEA_DL_PREFIX: &str = "/dl/personal/lan-bridge/";
-const GITEA_HTML_PREFIX: &str = "/personal/lan-bridge/";
-
 /// 裸 exe 资产名（热替换重启）与校验清单名，发版 workflow 与此精确对应。
 pub const BARE_EXE_ASSET_NAME: &str = "lan-bridge-app.exe";
 pub const CHECKSUM_ASSET_NAME: &str = "SHA256SUMS.txt";
@@ -68,44 +56,37 @@ pub const CHECKSUM_ASSET_NAME: &str = "SHA256SUMS.txt";
 #[serde(rename_all = "snake_case")]
 pub enum UpdateSource {
     GitHub,
-    Gitea,
 }
 
 impl UpdateSource {
     pub fn as_str(self) -> &'static str {
         match self {
             UpdateSource::GitHub => "github",
-            UpdateSource::Gitea => "gitea",
         }
     }
     fn label(self) -> &'static str {
         match self {
             UpdateSource::GitHub => "GitHub",
-            UpdateSource::Gitea => "Gitea 兜底",
         }
     }
     fn host(self) -> &'static str {
         match self {
             UpdateSource::GitHub => GITHUB_HOST,
-            UpdateSource::Gitea => GITEA_HOST,
         }
     }
     fn dl_prefix(self) -> &'static str {
         match self {
             UpdateSource::GitHub => GITHUB_DL_PREFIX,
-            UpdateSource::Gitea => GITEA_DL_PREFIX,
         }
     }
     fn html_prefix(self) -> &'static str {
         match self {
             UpdateSource::GitHub => GITHUB_HTML_PREFIX,
-            UpdateSource::Gitea => GITEA_HTML_PREFIX,
         }
     }
     fn latest_url(self) -> &'static str {
         match self {
             UpdateSource::GitHub => UPDATE_API_LATEST,
-            UpdateSource::Gitea => UPDATE_API_LATEST_GITEA,
         }
     }
 }
@@ -167,7 +148,7 @@ pub struct UpdateCheckResult {
     pub asset_name: Option<String>,
     pub asset_size: Option<u64>,
     pub asset_kind: Option<UpdateAssetKind>,
-    /// 命中的更新来源：github / gitea（无结果时为 None）
+    /// 命中的更新来源：github（无结果时为 None）
     pub source: Option<String>,
     /// 是否可一键下载并安装（有资产且有校验文件）
     pub can_auto_install: bool,
@@ -272,9 +253,6 @@ fn is_source_download_path(source: UpdateSource, path: &str) -> bool {
             (path.starts_with(GITHUB_DL_PREFIX) && path.len() > GITHUB_DL_PREFIX.len())
                 || path == format!("{GITHUB_LATEST_PREFIX}latest.json")
         }
-        UpdateSource::Gitea => {
-            path.starts_with(GITEA_DL_PREFIX) && path.len() > GITEA_DL_PREFIX.len()
-        }
     }
 }
 
@@ -297,11 +275,10 @@ pub fn validate_source_download_url(raw: &str, source: UpdateSource) -> Result<(
     Ok(())
 }
 
-/// 校验更新下载 URL（任一写死来源均可；同源同 Tag 精确绑定见
-/// `validate_asset_url`，下载链路按 pending 来源逐跳复检）。
+/// 校验更新下载 URL（同源同 Tag 精确绑定见 `validate_asset_url`，
+/// 下载链路按 pending 来源逐跳复检）。
 pub fn validate_download_url(raw: &str) -> Result<()> {
     validate_source_download_url(raw, UpdateSource::GitHub)
-        .or_else(|_| validate_source_download_url(raw, UpdateSource::Gitea))
 }
 
 /// 校验资产/校验清单 URL 精确绑定 `<来源下载前缀><tag>/<文件名>`，
@@ -347,17 +324,15 @@ pub fn validate_source_update_url(raw: &str, source: UpdateSource) -> Result<()>
     Ok(())
 }
 
-/// 校验更新展示/跳转相关 URL（任一写死来源均可）。
+/// 校验更新展示/跳转相关 URL。
 pub fn validate_update_url(raw: &str) -> Result<()> {
     validate_source_update_url(raw, UpdateSource::GitHub)
-        .or_else(|_| validate_source_update_url(raw, UpdateSource::Gitea))
 }
 
 /// 每一跳重定向校验（按 pending/检查的来源收窄，禁止跨源跳转）：
 /// - GitHub 源：github.com 本仓库下载/latest 前缀（无查询），或
 ///   release-assets/objects.githubusercontent.com 签名资产域名
-///   （HTTPS/443、无 userinfo/锚点、路径无穿越，允许签名查询参数）；
-/// - Gitea 源：仅 git.askzhao.site 本仓库 `/dl/personal/lan-bridge/`。
+///   （HTTPS/443、无 userinfo/锚点、路径无穿越，允许签名查询参数）。
 pub fn validate_redirect_url(raw: &str, source: UpdateSource) -> Result<()> {
     let parsed = parse_https(raw)?;
     match source {
@@ -894,8 +869,7 @@ fn fetch_latest_from_source(
     }
 }
 
-/// 在已评估的候选（按 GitHub、Gitea 顺序传入）中选优：版本高者胜，
-/// 同版可自动安装者胜，再同则靠前者（GitHub）胜。纯逻辑，可单测。
+/// 在已评估的候选中选优：版本高者胜，同版可自动安装者胜，再同则靠前者胜。纯逻辑，可单测。
 pub fn choose_evaluated(
     candidates: Vec<(UpdateCheckResult, Option<PendingReleaseUpdate>)>,
 ) -> Option<(UpdateCheckResult, Option<PendingReleaseUpdate>)> {
@@ -921,45 +895,18 @@ pub fn choose_evaluated(
     best
 }
 
-/// 双源匿名检查最新 Release：GitHub 主源 + Gitea 兜底源都拉取，
-/// 取版本更高者（同版优先 GitHub）；一源 404/失败时用另一源，
-/// 两源都 404 报 no_release，两源都失败才报错。阻塞调用，
-/// 命令层放 spawn_blocking。
+/// 匿名检查最新 Release（GitHub Releases 单源）。阻塞调用，命令层放 spawn_blocking。
 pub fn check_latest_release() -> Result<(UpdateCheckResult, Option<PendingReleaseUpdate>)> {
     let agent = build_agent(Some(Duration::from_secs(20)));
-    let github = fetch_latest_from_source(&agent, UpdateSource::GitHub);
-    let gitea = fetch_latest_from_source(&agent, UpdateSource::Gitea);
-
-    let mut candidates = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
-    let mut not_found = 0usize;
-    for (source, fetched) in [(UpdateSource::GitHub, github), (UpdateSource::Gitea, gitea)] {
-        match fetched {
-            Ok(Some(release)) => candidates.push(evaluate_release(&release, APP_VERSION, source)),
-            Ok(None) => not_found += 1,
-            Err(msg) => failures.push(format!("{} 源（{msg}）", source.label())),
+    match fetch_latest_from_source(&agent, UpdateSource::GitHub) {
+        Ok(Some(release)) => Ok(evaluate_release(&release, APP_VERSION, UpdateSource::GitHub)),
+        Ok(None) => {
+            let mut result = base_result("no_release");
+            result.reason = Some("暂无已发布的公开更新包".to_string());
+            Ok((result, None))
         }
+        Err(msg) => Err(anyhow!("检查更新失败：GitHub 源（{msg}）")),
     }
-
-    if let Some((mut result, pending)) = choose_evaluated(candidates) {
-        if !failures.is_empty() {
-            let note = format!(
-                "另一更新源暂时不可达（{}），已按可用源判断",
-                failures.join("；")
-            );
-            result.reason = Some(match result.reason {
-                Some(existing) => format!("{existing}；{note}"),
-                None => note,
-            });
-        }
-        return Ok((result, pending));
-    }
-    if not_found == 2 {
-        let mut result = base_result("no_release");
-        result.reason = Some("暂无已发布的公开更新包".to_string());
-        return Ok((result, None));
-    }
-    Err(anyhow!("检查更新失败：{}", failures.join("；")))
 }
 
 /// 下载待更新资产到暂存目录并完成全部校验后才返回文件路径：
@@ -1140,36 +1087,23 @@ mod tests {
         }
     }
 
-    fn asset_gitea(name: &str, size: u64, tag: &str) -> ReleaseAsset {
+    fn asset_external(name: &str, size: u64, tag: &str) -> ReleaseAsset {
         ReleaseAsset {
             name: name.to_string(),
-            browser_download_url: format!(
-                "https://git.askzhao.site/dl/personal/lan-bridge/{tag}/{name}"
-            ),
+            browser_download_url: format!("https://evil.example.com/releases/{tag}/{name}"),
             size,
-        }
-    }
-
-    fn asset(name: &str, size: u64) -> ReleaseAsset {
-        asset_gitea(name, size, "v9.9.9")
-    }
-
-    fn release(tag: &str, assets: Vec<ReleaseAsset>) -> ReleaseInfo {
-        ReleaseInfo {
-            tag_name: tag.to_string(),
-            name: format!("LanBridge {tag}"),
-            body: "说明".to_string(),
-            html_url: format!("https://git.askzhao.site/personal/lan-bridge/releases/tag/{tag}"),
-            draft: false,
-            prerelease: false,
-            assets,
         }
     }
 
     fn release_github(tag: &str, assets: Vec<ReleaseAsset>) -> ReleaseInfo {
         ReleaseInfo {
+            tag_name: tag.to_string(),
+            name: format!("LanBridge {tag}"),
+            body: "说明".to_string(),
             html_url: format!("https://github.com/qianxiaer/lan-bridge/releases/tag/{tag}"),
-            ..release(tag, assets)
+            draft: false,
+            prerelease: false,
+            assets,
         }
     }
 
@@ -1240,26 +1174,16 @@ mod tests {
     }
 
     #[test]
-    fn update_url_allowlist_dual_source() {
-        // 两源入口与资产
+    fn update_url_allowlist_github() {
         assert!(validate_download_url(UPDATE_API_LATEST).is_ok());
-        assert!(validate_download_url(UPDATE_API_LATEST_GITEA).is_ok());
         assert!(validate_download_url(
             "https://github.com/qianxiaer/lan-bridge/releases/download/v0.2.7/lan-bridge-app.exe"
-        )
-        .is_ok());
-        assert!(validate_download_url(
-            "https://git.askzhao.site/dl/personal/lan-bridge/v0.2.7/lan-bridge-app.exe"
         )
         .is_ok());
         assert!(
             validate_update_url("https://github.com/qianxiaer/lan-bridge/releases/tag/v0.2.7")
                 .is_ok()
         );
-        assert!(validate_update_url(
-            "https://git.askzhao.site/personal/lan-bridge/releases/tag/v0.2.7"
-        )
-        .is_ok());
         for bad in [
             "https://github.com/qianxiaer/other/releases/download/v1/a.exe",
             "https://github.com/other/lan-bridge/releases/download/v1/a.exe",
@@ -1271,18 +1195,10 @@ mod tests {
             "https://user@github.com/qianxiaer/lan-bridge/releases/download/v1/a.exe",
             "https://github.com:8443/qianxiaer/lan-bridge/releases/download/v1/a.exe",
             "https://github.com.evil.example/qianxiaer/lan-bridge/releases/download/v1/a.exe",
-            "https://git.askzhao.site/api/v1/repos/personal/lan-bridge/releases/latest",
-            "https://git.askzhao.site/personal/lan-bridge/releases/download/v1/a.exe",
-            "https://git.askzhao.site/dl/other/repo/v1/a.exe",
-            "https://evil.example/dl/personal/lan-bridge/v1/a.exe",
+            "https://evil.example.com/dl/personal/lan-bridge/v1/a.exe",
         ] {
             assert!(validate_download_url(bad).is_err(), "{bad} 应被拒绝");
         }
-        // 来源收窄：GitHub 地址不算 Gitea 源，反之亦然
-        assert!(validate_source_download_url(UPDATE_API_LATEST, UpdateSource::Gitea).is_err());
-        assert!(
-            validate_source_download_url(UPDATE_API_LATEST_GITEA, UpdateSource::GitHub).is_err()
-        );
     }
 
     #[test]
@@ -1293,21 +1209,23 @@ mod tests {
             validate_asset_url(gh, UpdateSource::GitHub, "v0.2.7", BARE_EXE_ASSET_NAME).is_ok()
         );
         // 跨源、跨 Tag、错文件名一律拒绝
-        assert!(
-            validate_asset_url(gh, UpdateSource::Gitea, "v0.2.7", BARE_EXE_ASSET_NAME).is_err()
-        );
+        assert!(validate_asset_url(
+            "https://evil.example.com/releases/download/v0.2.7/lan-bridge-app.exe",
+            UpdateSource::GitHub,
+            "v0.2.7",
+            BARE_EXE_ASSET_NAME
+        )
+        .is_err());
         assert!(
             validate_asset_url(gh, UpdateSource::GitHub, "v0.2.6", BARE_EXE_ASSET_NAME).is_err()
         );
         assert!(
             validate_asset_url(gh, UpdateSource::GitHub, "v0.2.7", CHECKSUM_ASSET_NAME).is_err()
         );
-        let gt = "https://git.askzhao.site/dl/personal/lan-bridge/v0.2.7/SHA256SUMS.txt";
-        assert!(validate_asset_url(gt, UpdateSource::Gitea, "v0.2.7", CHECKSUM_ASSET_NAME).is_ok());
     }
 
     #[test]
-    fn redirect_allowlist_per_source() {
+    fn redirect_allowlist_github() {
         // GitHub 源：本仓库下载前缀 + 签名资产域名（带查询）放行
         assert!(validate_redirect_url(
             "https://github.com/qianxiaer/lan-bridge/releases/download/v0.2.7/latest.json",
@@ -1324,9 +1242,9 @@ mod tests {
             UpdateSource::GitHub
         )
         .is_ok());
-        // GitHub 源不放行 Gitea/外站/锚点/穿越
+        // 不放行外站/锚点/穿越/非 HTTPS
         for bad in [
-            "https://git.askzhao.site/dl/personal/lan-bridge/v0.2.7/a.exe",
+            "https://evil.example.com/releases/v0.2.7/a.exe",
             "https://evil.example/a.exe",
             "https://release-assets.githubusercontent.com.evil.example/a?sig=x",
             "https://release-assets.githubusercontent.com/a#frag",
@@ -1338,23 +1256,16 @@ mod tests {
                 "{bad} 应被拒绝"
             );
         }
-        // Gitea 源只放行本仓库分发，不放行 GitHub 资产域名
-        assert!(validate_redirect_url(
-            "https://git.askzhao.site/dl/personal/lan-bridge/v0.2.7/a.exe",
-            UpdateSource::Gitea
-        )
-        .is_ok());
-        assert!(validate_redirect_url(
-            "https://objects.githubusercontent.com/a?sig=x",
-            UpdateSource::Gitea
-        )
-        .is_err());
         // 重定向解析：协议相对与相对路径拒绝
         assert!(resolve_redirect(UPDATE_API_LATEST, "//evil.example/a").is_err());
         assert!(resolve_redirect(UPDATE_API_LATEST, "relative/a").is_err());
         assert_eq!(
-            resolve_redirect(UPDATE_API_LATEST_GITEA, "/dl/personal/lan-bridge/v1/a.exe").unwrap(),
-            "https://git.askzhao.site/dl/personal/lan-bridge/v1/a.exe"
+            resolve_redirect(
+                UPDATE_API_LATEST,
+                "/qianxiaer/lan-bridge/releases/download/v1/a.exe"
+            )
+            .unwrap(),
+            "https://github.com/qianxiaer/lan-bridge/releases/download/v1/a.exe"
         );
     }
 
@@ -1388,7 +1299,7 @@ mod tests {
             );
         }
         // 跨源/跨 Tag 资产不选
-        let cross = vec![asset_gitea("lan-bridge-app.exe", 10, "v9.9.9")];
+        let cross = vec![asset_external("lan-bridge-app.exe", 10, "v9.9.9")];
         assert!(select_update_asset(&cross, UpdateSource::GitHub, "v9.9.9").is_none());
         let old_tag = vec![asset_github("lan-bridge-app.exe", 10, "v9.9.8")];
         assert!(select_update_asset(&old_tag, UpdateSource::GitHub, "v9.9.9").is_none());
@@ -1404,21 +1315,21 @@ mod tests {
     #[test]
     fn checksum_selection_and_parsing() {
         let assets = vec![
-            asset("lan-bridge-app.exe", 10),
-            asset("lan-bridge-app.exe.sha256", 100),
-            asset("SHA256SUMS.txt", 100),
+            asset_github("lan-bridge-app.exe", 10, "v9.9.9"),
+            asset_github("lan-bridge-app.exe.sha256", 100, "v9.9.9"),
+            asset_github("SHA256SUMS.txt", 100, "v9.9.9"),
         ];
         assert_eq!(
-            select_checksum_asset(&assets, UpdateSource::Gitea, "v9.9.9")
+            select_checksum_asset(&assets, UpdateSource::GitHub, "v9.9.9")
                 .unwrap()
                 .name,
             "SHA256SUMS.txt"
         );
         // 只有单资产 .sha256 时不再接受（只认 SHA256SUMS.txt）
-        assert!(select_checksum_asset(&assets[..2], UpdateSource::Gitea, "v9.9.9").is_none());
+        assert!(select_checksum_asset(&assets[..2], UpdateSource::GitHub, "v9.9.9").is_none());
         // 跨 Tag 校验清单不选
-        let cross = vec![asset_gitea("SHA256SUMS.txt", 100, "v9.9.8")];
-        assert!(select_checksum_asset(&cross, UpdateSource::Gitea, "v9.9.9").is_none());
+        let cross = vec![asset_github("SHA256SUMS.txt", 100, "v9.9.8")];
+        assert!(select_checksum_asset(&cross, UpdateSource::GitHub, "v9.9.9").is_none());
 
         let hex_a = "a".repeat(64);
         let hex_b = "B".repeat(64);
@@ -1459,20 +1370,9 @@ mod tests {
         assert_eq!(pending.tag, "v9.9.9");
         assert_eq!(pending.version, "9.9.9");
 
-        // Gitea 源同理
-        let full_gt = vec![
-            asset("lan-bridge-app.exe", 10),
-            asset("SHA256SUMS.txt", 100),
-        ];
-        let (r, pending) =
-            evaluate_release(&release("v9.9.9", full_gt), "0.2.0", UpdateSource::Gitea);
-        assert!(r.can_auto_install);
-        assert_eq!(r.source.as_deref(), Some("gitea"));
-        assert_eq!(pending.unwrap().source, UpdateSource::Gitea);
-
-        // 资产在另一源（跨源拼接）：拒绝自动安装
+        // 资产在外部源（跨源拼接）：拒绝自动安装
         let cross = vec![
-            asset_gitea("lan-bridge-app.exe", 10, "v9.9.9"),
+            asset_external("lan-bridge-app.exe", 10, "v9.9.9"),
             asset_github("SHA256SUMS.txt", 100, "v9.9.9"),
         ];
         let (r, pending) = evaluate_release(
@@ -1547,57 +1447,28 @@ mod tests {
     }
 
     #[test]
-    fn choose_evaluated_prefers_higher_then_auto_then_github() {
-        let mk = |tag: &str, source: UpdateSource, with_sums: bool| {
-            let assets = match (source, with_sums) {
-                (UpdateSource::GitHub, true) => vec![
+    fn choose_evaluated_prefers_higher_then_auto() {
+        let mk = |tag: &str, with_sums: bool| {
+            let assets = if with_sums {
+                vec![
                     asset_github("lan-bridge-app.exe", 10, tag),
                     asset_github("SHA256SUMS.txt", 100, tag),
-                ],
-                (UpdateSource::GitHub, false) => {
-                    vec![asset_github("lan-bridge-app.exe", 10, tag)]
-                }
-                (UpdateSource::Gitea, true) => vec![
-                    asset_gitea("lan-bridge-app.exe", 10, tag),
-                    asset_gitea("SHA256SUMS.txt", 100, tag),
-                ],
-                (UpdateSource::Gitea, false) => vec![asset_gitea("lan-bridge-app.exe", 10, tag)],
+                ]
+            } else {
+                vec![asset_github("lan-bridge-app.exe", 10, tag)]
             };
-            let rel = match source {
-                UpdateSource::GitHub => release_github(tag, assets),
-                UpdateSource::Gitea => release(tag, assets),
-            };
-            evaluate_release(&rel, "0.2.0", source)
+            evaluate_release(&release_github(tag, assets), "0.2.0", UpdateSource::GitHub)
         };
-        // 同版都可自动安装：优先 GitHub
-        let (r, _) = choose_evaluated(vec![
-            mk("v9.9.9", UpdateSource::GitHub, true),
-            mk("v9.9.9", UpdateSource::Gitea, true),
-        ])
-        .unwrap();
+        // 版本更高胜出
+        let (r, _) = choose_evaluated(vec![mk("v9.9.8", true), mk("v9.9.9", true)]).unwrap();
         assert_eq!(r.source.as_deref(), Some("github"));
-        // Gitea 版本更高：取 Gitea
-        let (r, _) = choose_evaluated(vec![
-            mk("v9.9.8", UpdateSource::GitHub, true),
-            mk("v9.9.9", UpdateSource::Gitea, true),
-        ])
-        .unwrap();
-        assert_eq!(r.source.as_deref(), Some("gitea"));
         assert_eq!(r.latest_version.as_deref(), Some("9.9.9"));
-        // 同版 GitHub 不可自动安装、Gitea 可以：取 Gitea
-        let (r, p) = choose_evaluated(vec![
-            mk("v9.9.9", UpdateSource::GitHub, false),
-            mk("v9.9.9", UpdateSource::Gitea, true),
-        ])
-        .unwrap();
-        assert_eq!(r.source.as_deref(), Some("gitea"));
+        // 同版可自动安装胜过不可自动安装
+        let (r, p) = choose_evaluated(vec![mk("v9.9.9", false), mk("v9.9.9", true)]).unwrap();
+        assert!(r.can_auto_install);
         assert!(p.is_some());
         // 更高版不可自动安装仍胜过低版可自动安装（不偷偷装低版）
-        let (r, _) = choose_evaluated(vec![
-            mk("v9.9.9", UpdateSource::GitHub, false),
-            mk("v9.9.8", UpdateSource::Gitea, true),
-        ])
-        .unwrap();
+        let (r, _) = choose_evaluated(vec![mk("v9.9.9", false), mk("v9.9.8", true)]).unwrap();
         assert_eq!(r.latest_version.as_deref(), Some("9.9.9"));
         assert!(!r.can_auto_install);
     }
@@ -1652,9 +1523,9 @@ mod tests {
         installer.asset = asset_github("LanBridge_9.9.9_x64-setup.exe", 10, "v9.9.9");
         assert!(verify_downloaded_update(&file, &installer, &sha).is_ok());
         assert!(verify_downloaded_update(&other, &installer, &other_sha).is_err());
-        // pending 资产 URL 被换成另一源：拒绝
+        // pending 资产 URL 被换成外部源：拒绝
         let mut cross = pending.clone();
-        cross.asset = asset_gitea("lan-bridge-app.exe", 10, "v9.9.9");
+        cross.asset = asset_external("lan-bridge-app.exe", 10, "v9.9.9");
         assert!(verify_downloaded_update(&file, &cross, &sha).is_err());
         // 降级版本：拒绝
         let mut old = pending.clone();
